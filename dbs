@@ -2,6 +2,7 @@
 
 use strict;
 use warnings;
+use Cwd qw(getcwd);
 
 # Registro de softwares
 my $registro = "/var/lib/debyte/installed.txt";
@@ -11,6 +12,7 @@ my $registro = "/var/lib/debyte/installed.txt";
 #   repositorio - URL do git usado para clonar
 #   pasta       - pasta de instalação do software
 #   instalar    - script/comando de instalação (delega ao install.sh quando existir)
+#   binario     - binário na raiz do repo para mover a /usr/local/bin/ quando não houver install.sh
 #   remover     - comando específico de desinstalação do software
 my %softwares = (
 "SOC-Term" => {
@@ -41,7 +43,15 @@ repositorio => "https://github.com/Ex3cutor76-V1/Askey.git",
 pasta => "Askey",
 instalar => "./install.sh",
 },
+
+"P-Stat" => {
+repositorio => "https://github.com/Ex3cutor76-V1/P-Stat.git",
+pasta => "P-Stat",
+binario => "p-stat",
+},
 );
+
+
 # Hash dos softwares da comunidade
 
 # Ainda não existe softwares de outros desenvolvedores
@@ -71,20 +81,53 @@ sub instalar_software {
     my $repositorio = $softwares{$nome}->{repositorio};
     my $pasta = $softwares{$nome}->{pasta};
     my $instalar = $softwares{$nome}->{instalar};
+    my $binario = $softwares{$nome}->{binario};
+    my $origem = getcwd() || $ENV{'PWD'} || $ENV{'HOME'};
+    my $pasta_clonada = "$origem/$pasta";
 
     print "Baixando $nome...\n";
 
-    system("git clone $repositorio") == 0
-        or die "Erro ao baixar $nome\n";
+    if (system("git", "clone", $repositorio) != 0) {
+        system("rm", "-rf", "--", $pasta_clonada);
+        die "Erro ao baixar $nome\n";
+    }
 
-    chdir($pasta)
-        or die "Não consegui entrar na pasta: $!\n";
+    chdir($pasta_clonada)
+        or do {
+            system("rm", "-rf", "--", $pasta_clonada);
+            die "Nao consegui entrar na pasta: $!\n";
+        };
 
-    system("sudo $instalar") == 0
-        or die "Erro ao instalar $nome\n";
+    if (-f "install.sh") {
+        my $comando_instalar = $instalar || "./install.sh";
+        print "install.sh encontrado. Executando instalador...\n";
+        if (system("sudo $comando_instalar") != 0) {
+            chdir($origem);
+            system("rm", "-rf", "--", $pasta_clonada);
+            die "Erro ao instalar $nome\n";
+        }
+    }
+    elsif (defined $binario && -f $binario) {
+        print "install.sh nao encontrado. Movendo binario '$binario' para /usr/local/bin/...\n";
+        if (system("mv", "--", $binario, "/usr/local/bin/") != 0) {
+            chdir($origem);
+            system("rm", "-rf", "--", $pasta_clonada);
+            die "Erro ao mover o binario de $nome\n";
+        }
+        chmod 0755, "/usr/local/bin/$binario"
+            or warn "Aviso: nao foi possivel ajustar permissao de /usr/local/bin/$binario: $!\n";
+    }
+    else {
+        chdir($origem);
+        system("rm", "-rf", "--", $pasta_clonada);
+        die "Erro: nao encontrei install.sh nem binario valido para $nome\n";
+    }
 
-    chdir($ENV{'HOME'})
-        or die "Não consegui voltar para HOME: $!\n";
+    chdir($origem)
+        or die "Nao consegui voltar para o diretorio original: $!\n";
+
+    system("rm", "-rf", "--", $pasta_clonada) == 0
+        or warn "Aviso: nao foi possivel remover a pasta clonada $pasta_clonada\n";
 
     registrar($nome);
 
@@ -179,7 +222,7 @@ sub desinstalar_software {
     my ($nome) = @_;
 
     if (!exists $softwares{$nome}) {
-        print "Software $nome nao possui desinstalador registrado no dbs.\n";
+        print "Software $nome nao possui entrada registrada no dbs.\n";
         print "Removendo apenas do registro...\n";
         remover_registro($nome);
         print "$nome removido do registro.\n";
@@ -187,11 +230,27 @@ sub desinstalar_software {
     }
 
     my $remover = $softwares{$nome}->{remover};
+    my $binario = $softwares{$nome}->{binario};
 
     print "Removendo $nome...\n";
 
-    system($remover) == 0
-        or die "Erro ao remover $nome\n";
+    if (defined $remover && $remover ne "") {
+        system($remover) == 0
+            or die "Erro ao remover $nome\n";
+    }
+    elsif (defined $binario && $binario ne "") {
+        my $alvo = "/usr/local/bin/$binario";
+        if (-e $alvo) {
+            unlink $alvo
+                or die "Erro ao remover $alvo: $!\n";
+        }
+        else {
+            print "Aviso: $alvo nao encontrado. Continuando remocao do registro...\n";
+        }
+    }
+    else {
+        print "Nenhum metodo de remocao configurado para $nome. Removendo apenas do registro...\n";
+    }
 
     remover_registro($nome);
 
@@ -262,6 +321,7 @@ print "ENIC - Emulador de terminal feito em perl\n";
 print "DPN - Ferramenta para testes de rede\n";
 print "D-Disker - Canivete suíço para manipulação de disco\n";
 print "Askey - Codificador e decodificador de ASCII\n";
+print "P-Stat - Monitor de process\n";
 print "Sem mais softwares por aqui...\n";
 }
 
